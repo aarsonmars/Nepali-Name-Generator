@@ -7,7 +7,10 @@ import torch
 import torch.nn as nn
 from torch.nn import functional as F
 
-from config import ModelConfig
+try:  # package import (tests: ``from src.models import ...``)
+    from .config import ModelConfig
+except ImportError:  # app import (``src`` itself is on sys.path)
+    from config import ModelConfig
 
 # -----------------------------------------------------------------------------
 # Transformer Language Model (*exactly* as used in GPT-2)

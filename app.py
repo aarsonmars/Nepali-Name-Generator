@@ -98,14 +98,16 @@ sys.path.insert(0, str(Path(__file__).parent / "src"))
 from config import Config, DataConfig, TrainingConfig, SamplingConfig, SystemConfig
 from models import Transformer
 from data import create_datasets
-from utils import generate
+from name_generation import generate_filtered_names, normalize_prefix
 
 # Page configuration
 st.set_page_config(
     page_title="Nepali Name Generator",
     page_icon="🏔️",
     layout="wide",
-    initial_sidebar_state="expanded"
+    # "auto": expanded on desktop, collapsed on phones so mobile visitors
+    # land on the generator with the Generate button immediately tappable.
+    initial_sidebar_state="auto"
 )
 
 # initialize help flag in session state
@@ -144,35 +146,6 @@ st.markdown("""
         --tip-border: rgba(255,255,255,0.04);
     }
 
-    body[data-theme="light"] {
-        --text-color: #0f1723;
-        --subtitle-color: rgba(15,23,35,0.78);
-        --helper-color: rgba(15,23,35,0.65);
-        --info-panel-bg: linear-gradient(180deg, #f7faff, #e5eefc);
-        --info-panel-text-color: #102a43;
-        --info-panel-muted-color: rgba(16,42,67,0.7);
-        --info-panel-border-color: rgba(16,42,67,0.12);
-        --info-panel-shadow: 0 12px 35px rgba(15,23,35,0.12);
-        --progress-bar-bg: rgba(15,23,35,0.12);
-        --progress-fill-bg: linear-gradient(90deg, #2563eb, #10b981);
-        --heading-text-shadow: 0 1px 1px rgba(255,255,255,0.6);
-        --name-card-text-shadow: none;
-        --card-border-color: rgba(15,23,35,0.12);
-        --card-box-shadow: 0 6px 20px rgba(15,23,35,0.12);
-        --card-hover-box-shadow: 0 14px 35px rgba(15,23,35,0.18);
-    --divider-gradient: linear-gradient(90deg, rgba(15,23,35,0), rgba(15,23,35,0.18), rgba(15,23,35,0));
-        --surface-card-bg: #ffffff;
-        --surface-card-border: rgba(15,23,35,0.08);
-        --surface-card-shadow: 0 14px 32px rgba(15,23,35,0.12);
-        --surface-card-hover: 0 18px 40px rgba(15,23,35,0.16);
-        --badge-bg: rgba(37,99,235,0.12);
-        --badge-text: #2563eb;
-        --empty-state-bg: linear-gradient(180deg, #f8fbff, #eef3ff);
-        --empty-state-border: rgba(37,99,235,0.18);
-        --tip-bg: #f7faff;
-        --tip-border: rgba(15,23,35,0.1);
-    }
-
     /* Base typography and theme-aware defaults */
     body, .stApp {
         font-family: Inter, "Segoe UI", Roboto, Arial, sans-serif;
@@ -187,7 +160,7 @@ st.markdown("""
         justify-content: center;
         align-items: center;
         gap: 0.5rem;
-        background: linear-gradient(90deg, #FF6B6B, #4ECDC4, #45B7D1);
+        background: linear-gradient(90deg, #FF8A8A, #4ECDC4, #5CC8E6);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
         background-clip: text;
@@ -262,9 +235,11 @@ st.markdown("""
     /* Name tiles - premium glass gradients */
     .name-card {
         position: relative;
-        background: linear-gradient(145deg, rgba(255,255,255,0.06), rgba(255,255,255,0.03));
+        /* Self-contained saturated gradient (like male/female cards) so the
+           white card text is readable on any page background/theme. */
+        background: linear-gradient(135deg, #0f766e 0%, #2563eb 100%);
         border: 1px solid var(--card-border-color);
-        color: #f7fbff;
+        color: #ffffff;
         padding: 0.9rem 1rem;
         border-radius: 14px;
         margin: 0.5rem 0.35rem;
@@ -455,10 +430,9 @@ st.markdown("""
         font-size: 0.78rem;
         text-transform: uppercase;
         letter-spacing: 0.16rem;
-        color: rgba(255,255,255,0.6);
+        color: rgba(255,255,255,0.78);
     }
 
-    body[data-theme="light"] .summary-header { color: rgba(15,23,35,0.6); }
 
     .summary-value {
         font-size: 1.2rem;
@@ -608,12 +582,118 @@ st.markdown("""
         padding-top: 0 !important;
     }
 
-    /* keep JS for typing/reveal intact (inlined) */
-    body[data-theme="light"] .name-card { text-shadow: none; }
-    body[data-theme="light"] .stats-container,
-    body[data-theme="light"] .generation-info,
-    body[data-theme="light"] .sidebar-content {
-        box-shadow: 0 8px 24px rgba(15,23,35,0.1);
+    /* --- Theme safety ---------------------------------------------------
+       The theme is pinned to dark in .streamlit/config.toml, and the rules
+       below give the app its own dark surfaces so headings, cards and
+       buttons stay readable even if a visitor switches Streamlit theme.
+       (Previously the CSS assumed dark text variables on whatever
+       background the visitor's theme provided, which rendered white text
+       on white in light mode.) */
+    .stApp {
+        background: radial-gradient(1200px 700px at 50% -10%, #16263f 0%, #0b1220 55%) !important;
+        color: #f5f7fa !important;
+    }
+    [data-testid="stHeader"] { background: transparent !important; }
+    section[data-testid="stSidebar"] {
+        background: #0f172a !important;
+        color: #f5f7fa !important;
+    }
+    section[data-testid="stSidebar"] h1,
+    section[data-testid="stSidebar"] h2,
+    section[data-testid="stSidebar"] h3,
+    section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
+    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+    section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] li {
+        color: #f5f7fa !important;
+    }
+    .subtitle { color: rgba(245,247,250,0.88) !important; }
+    .generated-heading {
+        color: #f5f7fa !important;
+        text-align: center;
+        font-size: 1.9rem;
+        font-weight: 800;
+        margin: 1.2rem 0 0.6rem 0;
+    }
+    .empty-state, .summary-card, .tip-card, .info-panel { color: #f5f7fa !important; }
+    .empty-state p, .summary-caption, .tip-card p { color: rgba(245,247,250,0.82) !important; }
+    [data-testid="stExpander"] details {
+        background: rgba(255,255,255,0.04) !important;
+        border: 1px solid rgba(255,255,255,0.12) !important;
+        border-radius: 12px;
+    }
+    [data-testid="stExpander"] summary { color: #f5f7fa !important; }
+
+    /* Primary (Generate) button: gradient with white text in any theme.
+       Streamlit renders the button outside the .generate-button-wrapper
+       markdown div, so target the primary button kind directly. */
+    button[kind="primary"],
+    button[data-testid="stBaseButton-primary"] {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%) !important;
+        color: #ffffff !important;
+        border: none !important;
+        border-radius: 30px !important;
+        padding: 1.1rem 3.2rem !important;
+        font-size: 1.25rem !important;
+        font-weight: 800 !important;
+        text-transform: none !important;
+        min-width: min(320px, 90vw) !important;
+        width: min(440px, 100%) !important;
+        box-shadow: 0 20px 50px rgba(102, 126, 234, 0.4) !important;
+    }
+    button[kind="primary"] p { color: #ffffff !important; margin: 0 !important; }
+    .st-key-generate {
+        display: flex !important;
+        justify-content: center !important;
+        width: 100% !important;
+    }
+    .st-key-generate .stButton {
+        display: flex !important;
+        justify-content: center !important;
+        width: 100% !important;
+    }
+    button[kind="primary"]:hover {
+        background: linear-gradient(135deg, #7c3aed 0%, #a855f7 100%) !important;
+    }
+
+    /* Download button: explicit dark surface, readable in any theme. */
+    [data-testid="stDownloadButton"] > button {
+        background: #16263f !important;
+        color: #f5f7fa !important;
+        border: 1px solid rgba(78,204,196,0.55) !important;
+        border-radius: 12px !important;
+        font-weight: 700 !important;
+        text-transform: none !important;
+    }
+    [data-testid="stDownloadButton"] > button p { color: #f5f7fa !important; }
+    [data-testid="stDownloadButton"] > button:hover { background: #1d3355 !important; }
+
+    /* "Existing name" badge shown when the only-new filter is off. */
+    .name-card { flex-direction: column; gap: 0.3rem; }
+    .existing-badge {
+        font-size: 0.68rem;
+        font-weight: 700;
+        letter-spacing: 0.08rem;
+        text-transform: uppercase;
+        background: rgba(0,0,0,0.35);
+        color: #ffffff;
+        border: 1px solid rgba(255,255,255,0.45);
+        border-radius: 999px;
+        padding: 0.12rem 0.55rem;
+    }
+
+    /* Phone layout: smaller hero, full-width Generate, tighter cards. */
+    @media (max-width: 640px) {
+        .main-header { font-size: 2.1rem !important; }
+        .subtitle { font-size: 0.98rem !important; }
+        .generated-heading { font-size: 1.5rem; }
+        button[kind="primary"] {
+            min-width: 0 !important;
+            width: min(320px, 90vw) !important;
+            padding: 1rem 1.2rem !important;
+            font-size: 1.1rem !important;
+        }
+        .name-card { font-size: 1rem; margin: 0.35rem 0; }
+        .empty-state { padding: 1.6rem 1.1rem; }
     }
     </style>
 """, unsafe_allow_html=True)
@@ -667,63 +747,48 @@ def load_model_and_data(gender_preference):
         # Now create dataset for generation using the gender preference
         gen_dataset, _ = create_datasets(data_files, Config(data=DataConfig(input_files=data_files)).data, use_lowercase=True)
 
+        # Full training-name set (not just the train split) for the
+        # "only new names" filter and the existing-name badge.
+        existing_names = set()
+        for data_file in data_files:
+            with open(data_file, encoding="utf-8") as f:
+                existing_names.update(
+                    line.strip().lower() for line in f if line.strip()
+                )
+
         return model, gen_dataset, {
             'vocab_size': vocab_size,
             'block_size': block_size,
             'model_path': model_path,
             'device': device,
-            'parameters': sum(p.numel() for p in model.parameters())
+            'parameters': sum(p.numel() for p in model.parameters()),
+            'existing_names': frozenset(existing_names)
         }, None
 
     except Exception as e:
         return None, None, None, str(e)
 
-def generate_names(model, dataset, config, num_names, temperature, top_k, max_length, start_with=""):
-    """Generate names using the model."""
-    try:
-        device = 'cuda' if torch.cuda.is_available() else 'cpu'
-        
-        # Create initial context
-        if start_with:
-            # Encode the starting letter and use it as initial context
-            start_token = dataset.encode(start_with.lower())[0]  # Get the token for the starting letter
-            X_init = torch.full((num_names, 1), start_token, dtype=torch.long).to(device)
-        else:
-            X_init = torch.zeros(num_names, 1, dtype=torch.long).to(device)
-        
-        # Generate names
-        top_k_val = top_k if top_k > 0 else None
-        steps = min(max_length, dataset.get_output_length() - 1)
-        
-        X_samp = generate(
-            model, X_init, steps, 
-            temperature=temperature, 
-            top_k=top_k_val, 
-            do_sample=True
-        ).to('cpu')
-        
-        # Decode generated names
-        names = []
-        for i in range(X_samp.size(0)):
-            row = X_samp[i, 1:].tolist()  # Skip the first token (start letter or start token)
-            # Find the end token (0) and crop there
-            if 0 in row:
-                row = row[:row.index(0)]
-            # Decode the name
-            name = dataset.decode(row)
-            if name:
-                # Prepend the start_with letter if specified
-                if start_with:
-                    full_name = start_with.lower() + name
-                else:
-                    full_name = name
-                names.append(full_name)
-        
-        return names[:num_names] if names else ["Unable to generate names with current settings"]
-    
-    except Exception as e:
-        return [f"Error generating names: {str(e)}"]
+def generate_names(model, dataset, config, num_names, temperature, top_k, max_length, start_with="", only_new=True, existing_names=()):
+    """Generate a hygienic batch of names.
 
+    The whole prefix conditions the model (see src/name_generation.py);
+    duplicates, names under 3 characters, and -- when ``only_new`` --
+    exact training-name matches are filtered out with bounded retries.
+    May return fewer than ``num_names`` names for restrictive settings;
+    raises ValueError for an unusable prefix instead of returning the
+    error text as if it were a name.
+    """
+    return generate_filtered_names(
+        model,
+        dataset,
+        num_names,
+        temperature=temperature,
+        top_k=top_k,
+        max_length=max_length,
+        start_with=start_with,
+        existing_names=existing_names,
+        only_new=only_new,
+    )
 
 def format_roman_name(name: str) -> str:
     """Format the Romanized name for display (title case each word)."""
@@ -838,7 +903,16 @@ def main():
             placeholder="e.g., 'A' or 'Ra'",
             help="Generate names starting with specific letters (optional)"
         )
-        
+
+        # Filter out names that already exist in the training data.
+        # Default on: the point of the generator is new names.
+        only_new = st.toggle(
+            "✨ Only new names",
+            value=True,
+            help="Hide names that already exist in the training data. "
+                 "Turn off to allow them (they get an 'Existing name' badge)."
+        )
+
         st.markdown("---")
         
         # Model information
@@ -871,7 +945,8 @@ def main():
         'temperature': temperature,
         'top_k': top_k,
         'max_length': max_length,
-        'start_with': start_with
+        'start_with': normalize_prefix(start_with),
+        'only_new': only_new
     }
 
     last_generated_settings = st.session_state.get('last_generated_settings')
@@ -881,32 +956,28 @@ def main():
 
     st.session_state.settings_changed = settings_changed
 
-    # Generate button placed inside the same centered column, middle of a 3-col row
+    # Generate button inside the same centered column as the header;
+    # CSS flex-centres it (a 3-column row left it off-centre on phones).
     with center:
-        # Highlight if settings changed
+        # Highlight if settings changed: pulse only, keeping the white
+        # text on the purple gradient for reliable contrast.
         if settings_changed and st.session_state.get('generated_names'):
             st.markdown("""
             <style>
-            .generate-button-wrapper .stButton > button {
-                animation: gradientFlow 8s ease infinite, pulse 2s infinite !important;
-                background: linear-gradient(130deg, #FF445A, #FF6B6B, #FF8AAE) !important;
-                background-size: 240% 240% !important;
+            button[kind="primary"] {
+                animation: pulse 2s infinite !important;
                 box-shadow: 0 32px 75px rgba(255, 107, 107, 0.38) !important;
-                color: #35060E !important;
             }
             </style>
             """, unsafe_allow_html=True)
 
-        btn_cols = st.columns([1,1,1])
-        with btn_cols[1]:
-            st.markdown('<div class="cta generate-button-wrapper">', unsafe_allow_html=True)
-            generate_clicked = st.button(
-                "✨ Generate Names" if not (settings_changed and st.session_state.get('generated_names'))
-                else "🔄 Regenerate with New Settings",
-                key="generate",
-                help="Click to generate beautiful Nepali names with AI!"
-            )
-            st.markdown('</div>', unsafe_allow_html=True)
+        generate_clicked = st.button(
+            "✨ Generate Names" if not (settings_changed and st.session_state.get('generated_names'))
+            else "🔄 Regenerate with New Settings",
+            key="generate",
+            type="primary",
+            help="Click to generate beautiful Nepali names with AI!"
+        )
 
 
     # Main content area
@@ -920,12 +991,7 @@ def main():
             if st.button("Close Help"):
                 st.session_state.show_help = False
                 # Force a rerun so the help section is removed in the same interaction
-                try:
-                    st.experimental_rerun()
-                except Exception:
-                    # If rerun isn't available for some Streamlit versions, fall back
-                    # to normal behaviour — the help flag is already cleared.
-                    pass
+                st.rerun()
 
             # Load and display the help markdown. Keep the return so the rest of
             # the UI does not render while help is visible.
@@ -966,11 +1032,19 @@ def main():
                     )
                 )
                 
-                names = generate_names(
-                    model, dataset, config, num_names, 
-                    temperature, top_k, max_length, start_with
-                )
-                
+                existing_names = (model_info or {}).get('existing_names', frozenset())
+                try:
+                    names = generate_names(
+                        model, dataset, config, num_names,
+                        temperature, top_k, max_length, start_with,
+                        only_new=only_new, existing_names=existing_names
+                    )
+                except ValueError as exc:
+                    st.error(f"❌ {exc}")
+                    progress_bar.empty()
+                    status_text.empty()
+                    return
+
                 progress_bar.progress(100)
                 status_text.text("✨ Names generated successfully!")
                 
@@ -982,7 +1056,8 @@ def main():
                     formatted_entries.append({
                         "roman": roman_display,
                         "nepali": nepali_text,
-                        "raw": clean_name
+                        "raw": clean_name,
+                        "existing": clean_name.lower() in existing_names
                     })
 
                 # Store in session state
@@ -994,9 +1069,18 @@ def main():
                     'temperature': temperature,
                     'top_k': top_k,
                     'max_length': max_length,
-                    'start_with': start_with,
+                    'start_with': normalize_prefix(start_with),
+                    'only_new': only_new,
                     'model_info': model_info
                 }
+                # Bounded retries can return a short batch for restrictive
+                # settings; tell the user instead of silently showing fewer.
+                st.session_state.generation_notice = (
+                    f"Generated {len(formatted_entries)} of {num_names} names. "
+                    "Try a higher Creativity, a shorter starting prefix, or "
+                    "turn off 'Only new names' for more results."
+                    if len(formatted_entries) < num_names else None
+                )
                 # Mark that new names were just generated
                 st.session_state.new_names_generated = True
                 st.session_state.last_generated_settings = current_settings.copy()
@@ -1017,7 +1101,8 @@ def main():
                 generated_entries.append({
                     "roman": format_roman_name(clean_fallback),
                     "nepali": transliterate_to_nepali(clean_fallback),
-                    "raw": clean_fallback
+                    "raw": clean_fallback,
+                    "existing": False
                 })
             st.session_state.generated_entries = generated_entries
 
@@ -1029,7 +1114,9 @@ def main():
             animation_class = "name-reveal" if is_new_generation else "name-static"
             start_letters = settings['start_with'].strip()
 
-            st.markdown("## 🎯 Generated Names")
+            st.markdown('<h2 class="generated-heading">🎯 Generated Names</h2>', unsafe_allow_html=True)
+            if st.session_state.get('generation_notice'):
+                st.info(st.session_state.generation_notice)
             st.markdown('<div class="names-container">', unsafe_allow_html=True)
 
             cols_per_row = 3
@@ -1046,8 +1133,13 @@ def main():
                             else "female-card" if settings['gender'] == 'female'
                             else "name-card"
                         )
+                        badge = (
+                            '<span class="existing-badge">Existing name</span>'
+                            if entry.get("existing") else ""
+                        )
                         col.markdown(
-                            f'<div class="name-card {gender_class} {animation_class}">{card_text}</div>',
+                            f'<div class="name-card {gender_class} {animation_class}">'
+                            f'<span>{card_text}</span>{badge}</div>',
                             unsafe_allow_html=True
                         )
 
@@ -1085,6 +1177,7 @@ def main():
                 {"header": "Focus", "value": settings['top_k'], "caption": "Top-k sampling"},
                 {"header": "Max length", "value": settings['max_length'], "caption": "Characters"},
                 {"header": "Starting letters", "value": start_value, "caption": "Prefix constraint"},
+                {"header": "Only new names", "value": "On" if settings.get('only_new', True) else "Off", "caption": "Existing-name filter"},
             ]
 
             if vocab_size:

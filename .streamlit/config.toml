@@ -1,0 +1,11 @@
+# Pin the app's intended dark theme so first load looks the same for every
+# visitor, regardless of their Streamlit/OS theme setting. The custom CSS in
+# app.py also uses self-contained dark surfaces, so text stays readable even
+# if a visitor switches theme in the Streamlit settings menu.
+[theme]
+base = "dark"
+primaryColor = "#4ECDC4"
+backgroundColor = "#0b1220"
+secondaryBackgroundColor = "#111a2c"
+textColor = "#f5f7fa"
+font = "sans serif"
