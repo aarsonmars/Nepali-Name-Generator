@@ -11,8 +11,6 @@ import sys
 import os
 import torch
 from pathlib import Path
-import time
-import random
 import importlib.util
 
 try:
@@ -99,6 +97,7 @@ from config import Config, DataConfig, TrainingConfig, SamplingConfig, SystemCon
 from models import Transformer
 from data import create_datasets
 from name_generation import generate_filtered_names, normalize_prefix
+from settings_ui import describe_settings_changes, format_settings_summary
 
 # Page configuration
 st.set_page_config(
@@ -548,9 +547,6 @@ st.markdown("""
     .name-reveal:nth-child(5) { animation-delay: 0.40s; }
     @keyframes fadeInUp { to { opacity: 1; transform: translateY(0); } }
 
-    .pulse-button { animation: pulse 2s infinite; }
-    @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255, 107, 107, 0.6); } 70% { box-shadow: 0 0 0 10px rgba(255, 107, 107, 0); } 100% { box-shadow: 0 0 0 0 rgba(255, 107, 107, 0); } }
-
     /* small utility adjustments */
     .names-container { display: block; max-width: 1200px; margin: 0 auto; padding: 0 1rem; }
     .stats-container strong, .generation-info strong { font-weight: 700; }
@@ -650,6 +646,23 @@ st.markdown("""
         display: flex !important;
         justify-content: center !important;
         width: 100% !important;
+    }
+    /* Centre the Live update toggle and the split action buttons. */
+    .st-key-live_update,
+    .st-key-apply_settings,
+    .st-key-generate_more,
+    .st-key-generate_more_old,
+    .st-key-revert_settings {
+        display: flex !important;
+        justify-content: center !important;
+        width: 100% !important;
+    }
+    .st-key-live_update label p { color: #f5f7fa !important; font-weight: 600; }
+    .batch-caption {
+        text-align: center;
+        color: rgba(245,247,250,0.82);
+        font-size: 0.95rem;
+        margin: 0.2rem 0 0.8rem 0;
     }
     button[kind="primary"]:hover {
         background: linear-gradient(135deg, #7c3aed 0%, #a855f7 100%) !important;
@@ -837,7 +850,151 @@ def load_help_md():
     except Exception as e:
         return f"Error loading help file: {e}"
 
+SETTING_DEFAULTS = {
+    "gender_preference": "both",
+    "num_names": 9,
+    "temperature": 1.0,
+    "top_k": 10,
+    "max_length": 12,
+    "start_with": "",
+    "only_new": True,
+    "live_update": False,
+}
+
+
+def _queue_generation(settings):
+    """Button callback: ask the next script run to generate a batch.
+
+    Queuing via a callback (instead of acting on the button's return
+    value) means generation happens before the action buttons render,
+    so their labels always match the batch actually on screen.
+    """
+    st.session_state.pending_generation = dict(settings)
+
+
+def _revert_settings(batch_settings):
+    """Button callback: restore the sidebar widgets to the batch's
+    settings. Callbacks run before widgets are instantiated, which is
+    when Streamlit allows writing widget session state."""
+    st.session_state.gender_preference = batch_settings["gender"]
+    st.session_state.num_names = batch_settings["num_names"]
+    st.session_state.temperature = batch_settings["temperature"]
+    st.session_state.top_k = batch_settings["top_k"]
+    st.session_state.max_length = batch_settings["max_length"]
+    prefix = batch_settings.get("start_with") or ""
+    st.session_state.start_with = prefix.capitalize()
+    st.session_state.only_new = batch_settings.get("only_new", True)
+
+
+def perform_generation(settings):
+    """Generate a batch for ``settings`` and store it in session state.
+
+    The batch being replaced is kept as ``previous_batch`` so applying
+    new settings (or generating more) never destroys names the visitor
+    was just looking at. Returns True on success.
+    """
+    with st.spinner("Crafting beautiful names..."):
+        model, dataset, model_info, error = load_model_and_data(
+            settings["gender"]
+        )
+        if error:
+            st.error(f"❌ Error loading model: {error}")
+            st.info("💡 Please make sure you have trained models in the models/ directory")
+            return False
+
+        config = Config(
+            sampling=SamplingConfig(
+                temperature=settings["temperature"],
+                top_k=settings["top_k"],
+                max_new_tokens=settings["max_length"],
+                num_samples=settings["num_names"],
+            )
+        )
+        existing_names = (model_info or {}).get("existing_names", frozenset())
+        try:
+            names = generate_names(
+                model, dataset, config, settings["num_names"],
+                settings["temperature"], settings["top_k"],
+                settings["max_length"], settings["start_with"],
+                only_new=settings["only_new"],
+                existing_names=existing_names,
+            )
+        except ValueError as exc:
+            st.error(f"❌ {exc}")
+            return False
+
+    formatted_entries = []
+    for raw_name in names:
+        clean_name = raw_name.strip()
+        formatted_entries.append({
+            "roman": format_roman_name(clean_name),
+            "nepali": transliterate_to_nepali(clean_name),
+            "raw": clean_name,
+            "existing": clean_name.lower() in existing_names,
+        })
+
+    if st.session_state.get("generated_entries"):
+        st.session_state.previous_batch = {
+            "entries": [dict(e) for e in st.session_state.generated_entries],
+            "settings": dict(st.session_state.last_generated_settings),
+        }
+
+    st.session_state.generated_entries = formatted_entries
+    st.session_state.generated_names = [
+        entry["roman"] for entry in formatted_entries
+    ]
+    st.session_state.generation_settings = {
+        **settings,
+        "model_info": model_info,
+    }
+    # Bounded retries can return a short batch for restrictive
+    # settings; tell the user instead of silently showing fewer.
+    st.session_state.generation_notice = (
+        f"Generated {len(formatted_entries)} of {settings['num_names']} names. "
+        "Try a higher Creativity, a shorter starting prefix, or "
+        "turn off 'Only new names' for more results."
+        if len(formatted_entries) < settings["num_names"] else None
+    )
+    st.session_state.new_names_generated = True
+    st.session_state.last_generated_settings = dict(settings)
+    st.session_state.settings_changed = False
+    st.session_state.pop("live_failed_settings", None)
+    return True
+
+
+def render_name_cards(entries, gender, animation_class="name-static"):
+    """Render a batch of name entries as gradient cards, 3 per row."""
+    cols_per_row = 3
+    for i in range(0, len(entries), cols_per_row):
+        cols = st.columns(cols_per_row)
+        for j, col in enumerate(cols):
+            if i + j < len(entries):
+                entry = entries[i + j]
+                card_text = entry["roman"]
+                if entry["nepali"]:
+                    card_text = f"{entry['roman']} | {entry['nepali']}"
+                gender_class = (
+                    "male-card" if gender == "male"
+                    else "female-card" if gender == "female"
+                    else "name-card"
+                )
+                badge = (
+                    '<span class="existing-badge">Existing name</span>'
+                    if entry.get("existing") else ""
+                )
+                col.markdown(
+                    f'<div class="name-card {gender_class} {animation_class}">'
+                    f'<span>{card_text}</span>{badge}</div>',
+                    unsafe_allow_html=True,
+                )
+
+
 def main():
+    # Widget defaults live in session state so Revert can restore the
+    # sidebar to a batch's settings by writing the same keys.
+    for key, value in SETTING_DEFAULTS.items():
+        st.session_state.setdefault(key, value)
+
     # Use a centered column so header and button share the exact same alignment grid
     left, center, right = st.columns([1, 5, 1])
     with center:
@@ -855,7 +1012,7 @@ def main():
         gender_preference = st.selectbox(
             "👥 Gender Preference",
             ["both", "male", "female"],
-            index=0,
+            key="gender_preference",
             help="Choose the type of names to generate"
         )
         
@@ -864,7 +1021,7 @@ def main():
             "🔢 Number of Names",
             min_value=1,
             max_value=50,
-            value=9,
+            key="num_names",
             help="How many names to generate"
         )
         
@@ -873,8 +1030,8 @@ def main():
             "🎨 Creativity Level",
             min_value=0.1,
             max_value=2.0,
-            value=1.0,
             step=0.1,
+            key="temperature",
             help="Lower values = more consistent, Higher values = more creative"
         )
         
@@ -883,7 +1040,7 @@ def main():
             "🎯 Focus Level",
             min_value=1,
             max_value=50,
-            value=10,
+            key="top_k",
             help="Lower values = more focused, Higher values = more diverse"
         )
         
@@ -892,14 +1049,14 @@ def main():
             "📏 Maximum Name Length",
             min_value=3,
             max_value=20,
-            value=12,
+            key="max_length",
             help="Maximum number of characters in generated names"
         )
         
         # Start with specific letters
         start_with = st.text_input(
             "🔤 Start Names With",
-            value="",
+            key="start_with",
             placeholder="e.g., 'A' or 'Ra'",
             help="Generate names starting with specific letters (optional)"
         )
@@ -908,7 +1065,7 @@ def main():
         # Default on: the point of the generator is new names.
         only_new = st.toggle(
             "✨ Only new names",
-            value=True,
+            key="only_new",
             help="Hide names that already exist in the training data. "
                  "Turn off to allow them (they get an 'Existing name' badge)."
         )
@@ -935,10 +1092,6 @@ def main():
             st.session_state.show_help = True
 
 
-    # Check if settings have changed since the last generation
-    if 'previous_settings' in st.session_state:
-        st.session_state.pop('previous_settings', None)
-
     current_settings = {
         'gender': gender_preference,
         'num_names': num_names,
@@ -949,35 +1102,105 @@ def main():
         'only_new': only_new
     }
 
-    last_generated_settings = st.session_state.get('last_generated_settings')
-    settings_changed = False
-    if last_generated_settings is not None:
-        settings_changed = current_settings != last_generated_settings
-
-    st.session_state.settings_changed = settings_changed
-
-    # Generate button inside the same centered column as the header;
-    # CSS flex-centres it (a 3-column row left it off-centre on phones).
-    with center:
-        # Highlight if settings changed: pulse only, keeping the white
-        # text on the purple gradient for reliable contrast.
-        if settings_changed and st.session_state.get('generated_names'):
-            st.markdown("""
-            <style>
-            button[kind="primary"] {
-                animation: pulse 2s infinite !important;
-                box-shadow: 0 32px 75px rgba(255, 107, 107, 0.38) !important;
-            }
-            </style>
-            """, unsafe_allow_html=True)
-
-        generate_clicked = st.button(
-            "✨ Generate Names" if not (settings_changed and st.session_state.get('generated_names'))
-            else "🔄 Regenerate with New Settings",
-            key="generate",
-            type="primary",
-            help="Click to generate beautiful Nepali names with AI!"
+    def batch_state():
+        """(has_batch, batch_settings, settings_pending) for right now."""
+        batch_settings = st.session_state.get('last_generated_settings')
+        has_batch = bool(st.session_state.get('generated_entries'))
+        pending = bool(
+            has_batch and batch_settings is not None
+            and current_settings != batch_settings
         )
+        return has_batch, batch_settings, pending
+
+    has_batch, batch_settings, settings_pending = batch_state()
+
+    # Action area in the same centered column as the header; CSS
+    # flex-centres it (a 3-column row left it off-centre on phones).
+    # The Live update toggle lives here, not in the sidebar, so phone
+    # visitors can reach it without opening the collapsed settings.
+    with center:
+        live_update = st.toggle(
+            "⚡ Live update",
+            key="live_update",
+            help="Regenerate automatically whenever a setting changes. "
+                 "Off by default: changes wait until you apply them."
+        )
+
+        # Decide whether this run generates a batch: a queued button
+        # action, or -- with Live update on -- a settings change (or
+        # turning Live on while changes are pending). Generating here,
+        # before the buttons render, keeps labels matched to the batch
+        # on screen. A failed live generation is remembered so an
+        # unrelated rerun does not retry it in a loop.
+        generation_request = st.session_state.pop('pending_generation', None)
+        live_triggered = False
+        if generation_request is None and live_update and settings_pending:
+            if current_settings != st.session_state.get('live_failed_settings'):
+                generation_request = dict(current_settings)
+                live_triggered = True
+        if generation_request is not None:
+            if not perform_generation(generation_request) and live_triggered:
+                st.session_state.live_failed_settings = dict(current_settings)
+            has_batch, batch_settings, settings_pending = batch_state()
+
+        st.session_state.settings_changed = settings_pending
+
+        if settings_pending:
+            changes = describe_settings_changes(
+                batch_settings, current_settings
+            )
+            st.info(
+                "Settings changed: " + " · ".join(changes)
+                + ". The names below still use the previous settings "
+                "until you apply the new ones."
+            )
+
+        if not has_batch:
+            st.button(
+                "✨ Generate Names",
+                key="generate",
+                type="primary",
+                help="Click to generate beautiful Nepali names with AI!",
+                on_click=_queue_generation,
+                args=(current_settings,),
+            )
+        elif settings_pending:
+            st.button(
+                "🔄 Apply new settings",
+                key="apply_settings",
+                type="primary",
+                help="Generate a new batch with the changed settings",
+                on_click=_queue_generation,
+                args=(current_settings,),
+            )
+            more_col, revert_col = st.columns(2)
+            with more_col:
+                st.button(
+                    "Generate more",
+                    key="generate_more_old",
+                    help="Fresh names with the previous settings, "
+                         "ignoring the changes for now",
+                    on_click=_queue_generation,
+                    args=(batch_settings,),
+                )
+            with revert_col:
+                st.button(
+                    "↩ Revert",
+                    key="revert_settings",
+                    help="Put the settings back to the ones that "
+                         "produced the names below",
+                    on_click=_revert_settings,
+                    args=(batch_settings,),
+                )
+        else:
+            st.button(
+                "✨ Generate more",
+                key="generate_more",
+                type="primary",
+                help="Fresh names with the same settings",
+                on_click=_queue_generation,
+                args=(batch_settings,),
+            )
 
 
     # Main content area
@@ -1000,97 +1223,6 @@ def main():
             # stop further UI rendering while help is visible
             return
 
-        if generate_clicked:
-            # Show progress bar
-            progress_bar = st.progress(0)
-            status_text = st.empty()
-            
-            with st.spinner(""):
-                # Load model with progress updates
-                status_text.text("🔄 Loading AI model...")
-                progress_bar.progress(25)
-                
-                model, dataset, model_info, error = load_model_and_data(gender_preference)
-                
-                if error:
-                    st.error(f"❌ Error loading model: {error}")
-                    st.info("💡 Please make sure you have trained models in the models/ directory")
-                    progress_bar.empty()
-                    status_text.empty()
-                    return
-                
-                progress_bar.progress(50)
-                status_text.text("🎨 Crafting beautiful names...")
-                
-                # Generate names
-                config = Config(
-                    sampling=SamplingConfig(
-                        temperature=temperature,
-                        top_k=top_k,
-                        max_new_tokens=max_length,
-                        num_samples=num_names
-                    )
-                )
-                
-                existing_names = (model_info or {}).get('existing_names', frozenset())
-                try:
-                    names = generate_names(
-                        model, dataset, config, num_names,
-                        temperature, top_k, max_length, start_with,
-                        only_new=only_new, existing_names=existing_names
-                    )
-                except ValueError as exc:
-                    st.error(f"❌ {exc}")
-                    progress_bar.empty()
-                    status_text.empty()
-                    return
-
-                progress_bar.progress(100)
-                status_text.text("✨ Names generated successfully!")
-                
-                formatted_entries = []
-                for raw_name in names:
-                    clean_name = raw_name.strip()
-                    roman_display = format_roman_name(clean_name)
-                    nepali_text = transliterate_to_nepali(clean_name)
-                    formatted_entries.append({
-                        "roman": roman_display,
-                        "nepali": nepali_text,
-                        "raw": clean_name,
-                        "existing": clean_name.lower() in existing_names
-                    })
-
-                # Store in session state
-                st.session_state.generated_entries = formatted_entries
-                st.session_state.generated_names = [entry["roman"] for entry in formatted_entries]
-                st.session_state.generation_settings = {
-                    'gender': gender_preference,
-                    'num_names': num_names,
-                    'temperature': temperature,
-                    'top_k': top_k,
-                    'max_length': max_length,
-                    'start_with': normalize_prefix(start_with),
-                    'only_new': only_new,
-                    'model_info': model_info
-                }
-                # Bounded retries can return a short batch for restrictive
-                # settings; tell the user instead of silently showing fewer.
-                st.session_state.generation_notice = (
-                    f"Generated {len(formatted_entries)} of {num_names} names. "
-                    "Try a higher Creativity, a shorter starting prefix, or "
-                    "turn off 'Only new names' for more results."
-                    if len(formatted_entries) < num_names else None
-                )
-                # Mark that new names were just generated
-                st.session_state.new_names_generated = True
-                st.session_state.last_generated_settings = current_settings.copy()
-                st.session_state.settings_changed = False  # Reset the settings changed flag
-                
-                # Clear progress indicators
-                time.sleep(0.5)
-                progress_bar.empty()
-                status_text.empty()
-        
         # Display generated names, summaries, or onboarding cues
         generated_entries = st.session_state.get('generated_entries')
         if not generated_entries and hasattr(st.session_state, 'generated_names'):
@@ -1115,34 +1247,22 @@ def main():
             start_letters = settings['start_with'].strip()
 
             st.markdown('<h2 class="generated-heading">🎯 Generated Names</h2>', unsafe_allow_html=True)
+            # Caption naming the settings this batch actually used, so
+            # stale results are never mistaken for the pending ones.
+            st.markdown(
+                '<p class="batch-caption">Showing: '
+                + format_settings_summary(
+                    st.session_state.last_generated_settings
+                )
+                + '</p>',
+                unsafe_allow_html=True,
+            )
             if st.session_state.get('generation_notice'):
                 st.info(st.session_state.generation_notice)
             st.markdown('<div class="names-container">', unsafe_allow_html=True)
-
-            cols_per_row = 3
-            for i in range(0, len(generated_entries), cols_per_row):
-                cols = st.columns(cols_per_row)
-                for j, col in enumerate(cols):
-                    if i + j < len(generated_entries):
-                        entry = generated_entries[i + j]
-                        card_text = entry["roman"]
-                        if entry["nepali"]:
-                            card_text = f"{entry['roman']} | {entry['nepali']}"
-                        gender_class = (
-                            "male-card" if settings['gender'] == 'male'
-                            else "female-card" if settings['gender'] == 'female'
-                            else "name-card"
-                        )
-                        badge = (
-                            '<span class="existing-badge">Existing name</span>'
-                            if entry.get("existing") else ""
-                        )
-                        col.markdown(
-                            f'<div class="name-card {gender_class} {animation_class}">'
-                            f'<span>{card_text}</span>{badge}</div>',
-                            unsafe_allow_html=True
-                        )
-
+            render_name_cards(
+                generated_entries, settings['gender'], animation_class
+            )
             st.markdown('</div>', unsafe_allow_html=True)
 
             download_lines = [
@@ -1156,6 +1276,34 @@ def main():
                 file_name=f"nepali_names_{settings['gender']}_{len(generated_entries)}.txt",
                 mime="text/plain"
             )
+
+            previous_batch = st.session_state.get('previous_batch')
+            if previous_batch:
+                prev_settings = previous_batch["settings"]
+                with st.expander(
+                    "Previous batch — "
+                    + format_settings_summary(prev_settings),
+                    expanded=False,
+                ):
+                    render_name_cards(
+                        previous_batch["entries"], prev_settings['gender']
+                    )
+                    prev_lines = [
+                        f"{e['roman']} | {e['nepali']}" if e['nepali']
+                        else e['roman']
+                        for e in previous_batch["entries"]
+                    ]
+                    st.download_button(
+                        label="📥 Download Previous Batch",
+                        data="\n".join(prev_lines),
+                        file_name=(
+                            f"nepali_names_previous_"
+                            f"{prev_settings['gender']}_"
+                            f"{len(previous_batch['entries'])}.txt"
+                        ),
+                        mime="text/plain",
+                        key="download_previous",
+                    )
 
             gender_label = {
                 "both": "Blended",
